@@ -1,0 +1,19 @@
+# Per-user runner instances — each machine registers its own,
+# and they hold credentials / job artifacts that must not be committed.
+runners/
+
+# Auto-fetched GitHub Actions runner tarballs (large binaries)
+pkg/*.tar.gz
+
+# User-local configuration (may contain secrets)
+runner.env
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS junk
+.DS_Store
+Thumbs.db

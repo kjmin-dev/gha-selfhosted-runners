@@ -1,0 +1,105 @@
+# gha-selfhosted-runners
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-blue)
+
+Manage multiple GitHub Actions self-hosted runners on a single machine with one CLI.
+
+GitHub Actions binds each self-hosted runner instance to a single scope — one repository or one organization. To serve multiple targets from one machine, you need multiple isolated runner instances. This repo automates that: one `runner.sh` CLI, one runner per target, each with its own service unit (launchd on macOS, systemd on Linux) so they start, stop, and run independently.
+
+Works for both repository-level and organization-level runners.
+
+## Requirements
+
+- macOS (Intel or Apple Silicon) or Linux (x64 or arm64)
+- [`gh` CLI](https://cli.github.com/) authenticated with `repo` scope (and `admin:org` for org-level runners)
+- `curl`, `tar`, `bash`
+
+Verify:
+```sh
+gh auth status
+```
+
+If scopes are missing:
+```sh
+gh auth refresh -s repo            # for repo-level runners
+gh auth refresh -s repo,admin:org  # also needed for org-level
+```
+
+## Quick start
+
+```sh
+git clone https://github.com/kjmin-dev/gha-selfhosted-runners.git
+cd gha-selfhosted-runners
+
+# (optional) customize version, labels, etc.
+cp runner.env.example runner.env
+$EDITOR runner.env
+
+# Add a repo-level runner
+./runner.sh add octocat/hello-world
+
+# ...or an org-level runner (no slash → org)
+./runner.sh add my-org
+
+# Check state
+./runner.sh list
+```
+
+On first use, `add` downloads the runner tarball matching your OS/arch into `pkg/` and caches it for later.
+
+Use the runner in a workflow:
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, macOS, ARM64]  # or [self-hosted, Linux, X64], etc.
+```
+
+## CLI overview
+
+| Command | Effect |
+|---|---|
+| `./runner.sh add    <target>` | Download tarball if needed, configure, install service, start |
+| `./runner.sh start  <target>` | Load service unit (install if missing) |
+| `./runner.sh stop   <target>` | Unload service unit (registration kept) |
+| `./runner.sh remove <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
+| `./runner.sh status <target>` | Show one runner's state |
+| `./runner.sh list` | All runners managed by this checkout |
+
+`<target>` is either `owner` (organization) or `owner/repo` (repository). All commands are idempotent.
+
+See [USAGE.md](./USAGE.md) for scenarios, configuration details, troubleshooting, and internals.
+
+## Configuration
+
+Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION`, `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
+
+`runner.env` is gitignored — your local config never leaks.
+
+## OS support
+
+| Platform | Service manager | Verified |
+|---|---|---|
+| macOS arm64 (Apple Silicon) | launchd (user) | ✅ |
+| macOS x64 (Intel) | launchd (user) | — |
+| Linux x64 / arm64 | systemd (system, sudo) | — |
+
+Unverified combinations are expected to work — reports welcome via [issues](https://github.com/kjmin-dev/gha-selfhosted-runners/issues).
+
+On Linux, `add`/`start`/`stop`/`remove` will prompt for sudo when manipulating the systemd unit. The runner itself runs as the invoking user.
+
+Windows is not supported (it needs a separate PowerShell implementation — PRs welcome).
+
+## Security notes
+
+- A self-hosted runner executes arbitrary code from your workflows. Only register against repos/orgs you trust.
+- Never use self-hosted runners on **public repos** unless fork PR builds are restricted — a fork could submit malicious workflow code. See GitHub's [self-hosted runner security guidance](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security).
+- `gh` tokens are not stored by this script. Tokens are fetched fresh per operation and passed only to `config.sh`.
+
+## Contributing
+
+Issues and PRs welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
