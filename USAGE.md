@@ -24,15 +24,28 @@ A **target** is what a runner is bound to:
 | `start` | `<target>` | Load service (install service unit if missing) |
 | `stop` | `<target>` | Unload service. Service unit and GitHub registration kept. |
 | `remove` | `<target>` | Stop → uninstall service unit → unregister from GitHub → delete runner directory |
-| `status` | `<target>` | Detail for one runner |
-| `list` | — | All runners managed in this checkout |
+| `status` | `<target>` | Detail for one runner — local service state plus GitHub's view |
+| `logs` | `<target> [-f]` | Tail the runner's listener log; `-f` follows |
+| `list` | — | All runners managed in this checkout (local view) |
 | `help` | — | Usage string |
 
-State values shown by `list`/`status`:
+`list` is a fast, offline-safe **local** view (service state only). `status <target>` additionally queries GitHub and adds a `github:` line, so it can reveal a runner that is locally "running" but offline on GitHub (crash-looping or revoked credentials).
+
+Local state values shown by `list`/`status`:
 
 - `running` — service loaded, runner online
 - `stopped (unit installed)` — service unit present but unloaded. `start` resumes.
 - `off` — no service unit. `start` will install one, or use `add` for a fresh setup.
+
+The `github:` line in `status` reports GitHub's view of the runner:
+
+- `online (idle)` / `online (busy)` — registered and connected
+- `offline` — registered but not currently connected
+- `not registered` — no runner with this name found for the target
+- `unavailable (gh api failed)` — couldn't query GitHub (missing scopes or network); `status` still succeeds
+- `unknown (no registration metadata)` — the runner directory has no parseable `.runner` file
+
+GitHub's status field can lag ~1 minute behind reality.
 
 All commands are idempotent.
 
@@ -142,7 +155,17 @@ jobs:
 
 ## Logs and runtime files
 
-Each runner has its own directory under `runners/`:
+The front door for diagnostics is the `logs` command, which tails the runner's
+newest **listener** log (the one that answers "why isn't my runner picking
+jobs"):
+
+```sh
+./runner.sh logs octocat/hello-world      # last 100 lines of the newest listener log
+./runner.sh logs octocat/hello-world -f   # last 50 lines, then follow live (Ctrl-C to stop)
+```
+
+It also prints where the service manager keeps its own logs (see below). The
+underlying files live in each runner's own directory under `runners/`:
 
 ```
 runners/octocat-hello-world/
@@ -158,7 +181,7 @@ runners/octocat-hello-world/
 Service-level logs:
 
 - **macOS:** `~/Library/Logs/<service-name>/`
-- **Linux:** `journalctl --user-unit <service-name>` (if user service) or `journalctl -u <service-name>` (if system service)
+- **Linux:** `journalctl -u <service-name>.service` (the unit installed by `svc.sh` is system-level)
 
 The service name is `actions.runner.<owner>[-<repo>].<runner-name>` and visible from `./runner.sh status <target>`.
 
@@ -182,7 +205,23 @@ gh auth refresh -s repo,admin:org  # org-level
 
 ### Runner is offline on GitHub but `runner.sh list` says running
 
-GitHub's runner status field is cached for ~1 minute. Wait, then refresh the repo Settings → Actions → Runners page.
+`list` shows only local service state, which can lie (a crash-looping or
+token-revoked runner still loads). Confirm GitHub's view:
+
+```sh
+./runner.sh status <target>   # check the github: line
+```
+
+If `status` shows `running` locally but `github: offline` (or `not
+registered`), the listener can't talk to GitHub — inspect why:
+
+```sh
+./runner.sh logs <target>     # newest listener log
+```
+
+If the `github:` line agrees the runner is online, the offline indicator you
+saw is just GitHub's status field lagging (~1 minute) — wait and refresh the
+repo Settings → Actions → Runners page.
 
 ### Linux `add` prompts for sudo but I want to install as a user service
 
@@ -194,12 +233,16 @@ By default each runner uses `hostname -s` as its display name. If two machines s
 
 ### Service unit exists but won't load
 
-Check the underlying error:
+Start with the runner's own listener log:
+```sh
+./runner.sh logs <target>
+```
+
+Then check the service manager's view of the unit.
 
 macOS:
 ```sh
 launchctl print "gui/$(id -u)/<service-name>"
-tail -50 ~/Library/Logs/<service-name>/*.log
 ```
 
 Linux:

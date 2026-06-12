@@ -33,7 +33,8 @@ Usage: ./runner.sh <command> [args]
   start  <owner[/repo]>   Load service (installs if missing)
   stop   <owner[/repo]>   Unload service (keeps plist & GitHub registration)
   remove <owner[/repo]>   Stop + uninstall service + unregister + delete dir
-  status <owner[/repo]>   Detail for one runner
+  status <owner[/repo]>   Detail for one runner (local + GitHub-side state)
+  logs   <owner[/repo]>   Tail the runner's listener log (add -f to follow)
   list                    All registered runners with state
 
 Pass `owner` alone for an organization-level runner (e.g. `my-org`).
@@ -185,6 +186,51 @@ remove_tok() {
 svc_name_for_dir() {
     [ -f "$1/svc.sh" ] || { echo ""; return; }
     sed -n 's/^SVC_NAME="\(.*\)"$/\1/p' "$1/svc.sh" | head -1
+}
+
+# Extract the registered runner name (agentName) from a runner dir's .runner
+# JSON file. The file may start with a UTF-8 BOM and is pretty-printed, so we
+# parse line-by-line rather than expecting a single-line document.
+runner_agent_name() {
+    local dir="$1"
+    [ -f "$dir/.runner" ] || return 1
+    sed -n 's/.*"agentName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/.runner" | head -1
+}
+
+# Print the GitHub-side state of one runner, given a target and its agent name.
+# Robust to API errors: emits "unavailable" plus a hint instead of failing, so
+# callers can stay exit 0. Matches the runner by name in bash (not in jq) to
+# avoid injecting the name into the jq program.
+github_runner_state() {
+    local target="$1" name="$2" scope api_path tsv
+    if [ "$(target_kind "$target")" = "org" ]; then
+        scope="orgs"
+    else
+        scope="repos"
+    fi
+    api_path="${scope}/${target}/actions/runners?per_page=100"
+    if ! tsv=$(gh api "$api_path" --jq '.runners[] | [.name, .status, (.busy|tostring)] | @tsv' 2>/dev/null); then
+        echo "github:     unavailable (gh api failed)"
+        echo "            (missing scopes or network? check 'gh auth status')"
+        return 0
+    fi
+    local r_name r_status r_busy
+    while IFS=$'\t' read -r r_name r_status r_busy; do
+        [ "$r_name" = "$name" ] || continue
+        if [ "$r_status" = "online" ]; then
+            if [ "$r_busy" = "true" ]; then
+                echo "github:     online (busy)"
+            else
+                echo "github:     online (idle)"
+            fi
+        else
+            echo "github:     offline"
+        fi
+        return 0
+    done <<EOF
+$tsv
+EOF
+    echo "github:     not registered"
 }
 
 is_loaded() {
@@ -384,6 +430,16 @@ cmd_status() {
     else
         echo "state:      not running"
     fi
+
+    # GitHub-side state: local service state alone can lie (a crash-looping or
+    # token-revoked runner still shows "running"). Never let API issues fail
+    # status — degrade gracefully and keep exit 0.
+    local agent
+    if ! agent=$(runner_agent_name "$dir") || [ -z "$agent" ]; then
+        echo "github:     unknown (no registration metadata)"
+    else
+        github_runner_state "$target" "$agent"
+    fi
 }
 
 cmd_list() {
@@ -416,6 +472,60 @@ cmd_list() {
     done
 }
 
+cmd_logs() {
+    local target="" follow=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f|--follow) follow=1 ;;
+            -*) die "unknown flag: $1 (only -f/--follow is accepted)" ;;
+            *)
+                if [ -z "$target" ]; then
+                    target="$1"
+                else
+                    die "unexpected argument: $1"
+                fi
+                ;;
+        esac
+        shift
+    done
+    [ -n "$target" ] || { usage; exit 2; }
+    validate_target "$target"
+    local dir; dir=$(target_dir "$target")
+    [ -d "$dir" ] || die "not found: $dir (use 'add' first)"
+
+    local svc; svc=$(svc_name_for_dir "$dir")
+
+    # Pointer to service-level logs (where launchd/systemd capture stdout/stderr).
+    case "$(uname -s)" in
+        Darwin) info "service logs: ~/Library/Logs/${svc:-<service-name>}/" ;;
+        Linux)  info "service logs: journalctl -u ${svc:-<service-name>}.service" ;;
+    esac
+
+    # Newest listener log answers "why isn't my runner picking jobs" (Worker_*
+    # logs are per-job). Runner_* filenames are timestamp-formatted with no
+    # spaces, so `ls -t | head -1` is safe. `|| true` keeps pipefail from
+    # tripping when _diag has no matching files yet.
+    local log
+    # ls -t is intentional here; Runner_* names are timestamped and space-free.
+    # shellcheck disable=SC2012
+    log=$(ls -t "$dir"/_diag/Runner_*.log 2>/dev/null | head -1 || true)
+    if [ -z "$log" ]; then
+        info "no listener log yet in ${dir}/_diag/ (runner may not have started)"
+        return 0
+    fi
+
+    if [ "$follow" -eq 1 ]; then
+        echo "==> ${log} <=="
+        # Ctrl-C is the normal exit path for -f; don't let set -e turn the
+        # resulting SIGINT into a noisy failure.
+        trap 'exit 0' INT
+        tail -n 50 -f "$log"
+    else
+        echo "==> ${log} <=="
+        tail -n 100 "$log"
+    fi
+}
+
 case "${1:-help}" in
     add)    shift; cmd_add    "${1:-}" ;;
     start)  shift; cmd_start  "${1:-}" ;;
@@ -423,6 +533,7 @@ case "${1:-help}" in
     remove) shift; cmd_remove "${1:-}" ;;
     status) shift; cmd_status "${1:-}" ;;
     list)   cmd_list ;;
+    logs)   shift; cmd_logs "$@" ;;
     -h|--help|help) usage ;;
     *) usage; exit 2 ;;
 esac

@@ -63,8 +63,9 @@ jobs:
 | `./runner.sh start  <target>` | Load service unit (install if missing) |
 | `./runner.sh stop   <target>` | Unload service unit (registration kept) |
 | `./runner.sh remove <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
-| `./runner.sh status <target>` | Show one runner's state |
-| `./runner.sh list` | All runners managed by this checkout |
+| `./runner.sh status <target>` | Show one runner's local service state and GitHub-side state |
+| `./runner.sh logs   <target>` | Tail the runner's listener log (`-f` to follow) |
+| `./runner.sh list` | All runners managed by this checkout (local view) |
 
 `<target>` is either `owner` (organization) or `owner/repo` (repository). All commands are idempotent.
 
