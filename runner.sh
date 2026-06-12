@@ -63,6 +63,89 @@ parse_single_target() {
     validate_target "$TARGET"
 }
 
+# Parser for the batch-capable commands (start/stop/restart): exactly one
+# positional target OR the --all flag, never both. Sets globals TARGET and ALL
+# (ALL=1 when --all was given, else 0). Missing both -> usage/exit 2; combining
+# --all with a target, or any other option/extra positional -> die. Built on
+# parse_single_target's conventions so wording stays consistent.
+parse_target_or_all() {
+    TARGET=""; ALL=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --all)
+                [ "$ALL" -eq 0 ] || die "unexpected argument: '--all'"
+                ALL=1
+                ;;
+            # --all takes no value, so don't offer die_unknown_option's
+            # "--flag <value>" respelling for it
+            -*) die_unknown_option "$1" ;;
+            *)
+                if [ -n "$TARGET" ]; then
+                    die "unexpected argument: '$1'"
+                fi
+                TARGET="$1"
+                ;;
+        esac
+        shift
+    done
+    if [ "$ALL" -eq 1 ] && [ -n "$TARGET" ]; then
+        die "cannot combine --all with a target"
+    fi
+    if [ "$ALL" -eq 0 ]; then
+        [ -n "$TARGET" ] || { usage; exit 2; }
+        validate_target "$TARGET"
+    fi
+}
+
+# Label for a runner directory: its .repo-label content if present, else the
+# directory basename. Same fallback cmd_list uses, so batch ops address runners
+# by the identifier the user sees.
+dir_label() {
+    local d="$1"
+    if [ -f "${d%/}/.repo-label" ]; then
+        cat "${d%/}/.repo-label"
+    else
+        basename "$d"
+    fi
+}
+
+# Run a single-target command function against every registered runner, one per
+# directory under runners/. Usage: run_all <verb> <fn>, e.g. run_all started
+# do_start. Each target runs in a subshell so a die (exit 1) in one is
+# contained and the batch continues; failures are collected and summarized.
+# Returns 1 if any target failed, 0 otherwise (0 too when there are no
+# runners). Note the `if ! ( … )` form: it keeps set -e from aborting on a
+# failing subshell.
+run_all() {
+    local verb="$1" fn="$2"
+    if [ ! -d "$RUNNERS_DIR" ] || [ -z "$(ls -A "$RUNNERS_DIR" 2>/dev/null)" ]; then
+        info "no runners registered"
+        return 0
+    fi
+    local count=0 failed=0 d label
+    local failures=""
+    for d in "$RUNNERS_DIR"/*/; do
+        [ -d "$d" ] || continue
+        label=$(dir_label "$d")
+        count=$((count + 1))
+        info "--- ${label}"
+        if ! ( "$fn" "$label" ); then
+            failed=$((failed + 1))
+            failures="${failures}${failures:+, }${label}"
+        fi
+    done
+    if [ "$count" -eq 0 ]; then
+        info "no runners registered"
+        return 0
+    fi
+    if [ "$failed" -gt 0 ]; then
+        echo "[!] ${failed} of ${count} runner(s) failed: ${failures}" >&2
+        return 1
+    fi
+    ok "${verb} ${count} runner(s)"
+    return 0
+}
+
 usage() {
     cat <<'EOF'
 Usage: ./runner.sh <command> [args]
@@ -72,9 +155,10 @@ Usage: ./runner.sh <command> [args]
            [--name <name>]     Runner display name (no spaces)
            [--group <group>]   Runner group (org targets only)
            [--version <ver>]   Runner version ('latest' or e.g. 2.334.0)
-  start  <owner[/repo]>   Load service (installs if missing)
-  stop   <owner[/repo]>   Unload service (keeps plist & GitHub registration)
-  remove <owner[/repo]>   Stop + uninstall service + unregister + delete dir
+  start   <owner[/repo]> | --all   Load service (installs if missing)
+  stop    <owner[/repo]> | --all   Unload service (keeps plist & GitHub registration)
+  restart <owner[/repo]> | --all   Stop then start (e.g. after editing .path/.env)
+  remove  <owner[/repo]>   Stop + uninstall service + unregister + delete dir
   status <owner[/repo]>   Detail for one runner (local + GitHub-side state)
   logs   <owner[/repo]>   Tail the runner's listener log (add -f to follow)
   list                    All registered runners with state
@@ -85,13 +169,15 @@ Pass `owner/repo` for a repository-level runner (e.g. `octocat/hello-world`).
 Add flags override runner.env for that invocation (flag > runner.env > default).
 
 Examples:
-  ./runner.sh add    octocat/hello-world
-  ./runner.sh add    octocat/hello-world --labels gpu,m1 --name mac-gpu-1
-  ./runner.sh add    my-org --group Default
-  ./runner.sh stop   octocat/hello-world
-  ./runner.sh start  octocat/hello-world
+  ./runner.sh add     octocat/hello-world
+  ./runner.sh add     octocat/hello-world --labels gpu,m1 --name mac-gpu-1
+  ./runner.sh add     my-org --group Default
+  ./runner.sh stop    octocat/hello-world
+  ./runner.sh start   octocat/hello-world
+  ./runner.sh start   --all
+  ./runner.sh restart octocat/hello-world
   ./runner.sh list
-  ./runner.sh remove octocat/hello-world
+  ./runner.sh remove  octocat/hello-world
 EOF
 }
 
@@ -432,8 +518,10 @@ cmd_add() {
     ok "added ${target}"
 }
 
-cmd_start() {
-    parse_single_target "$@"; local target="$TARGET"
+# Start one runner by target. Operation only — argument parsing lives in the
+# command wrappers so this is reusable from run_all and cmd_restart.
+do_start() {
+    local target="$1"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir (use 'add' first)"
 
@@ -453,8 +541,10 @@ cmd_start() {
     fi
 }
 
-cmd_stop() {
-    parse_single_target "$@"; local target="$TARGET"
+# Stop one runner by target. Operation only (see do_start). Tolerates a runner
+# that is not currently running.
+do_stop() {
+    local target="$1"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir"
 
@@ -466,6 +556,41 @@ cmd_stop() {
         ok "stopped: ${svc}"
     else
         info "not running: ${svc}"
+    fi
+}
+
+cmd_start() {
+    parse_target_or_all "$@"
+    if [ "$ALL" -eq 1 ]; then
+        run_all started do_start
+    else
+        do_start "$TARGET"
+    fi
+}
+
+cmd_stop() {
+    parse_target_or_all "$@"
+    if [ "$ALL" -eq 1 ]; then
+        run_all stopped do_stop
+    else
+        do_stop "$TARGET"
+    fi
+}
+
+# Restart = stop (tolerating not-running) then start, composed from the
+# existing operations — no service logic duplicated here.
+do_restart() {
+    local target="$1"
+    do_stop "$target"
+    do_start "$target"
+}
+
+cmd_restart() {
+    parse_target_or_all "$@"
+    if [ "$ALL" -eq 1 ]; then
+        run_all restarted do_restart
+    else
+        do_restart "$TARGET"
     fi
 }
 
@@ -623,13 +748,14 @@ cmd_logs() {
 }
 
 case "${1:-help}" in
-    add)    shift; cmd_add    "$@" ;;
-    start)  shift; cmd_start  "$@" ;;
-    stop)   shift; cmd_stop   "$@" ;;
-    remove) shift; cmd_remove "$@" ;;
-    status) shift; cmd_status "$@" ;;
-    list)   shift; cmd_list   "$@" ;;
-    logs)   shift; cmd_logs   "$@" ;;
+    add)     shift; cmd_add     "$@" ;;
+    start)   shift; cmd_start   "$@" ;;
+    stop)    shift; cmd_stop    "$@" ;;
+    restart) shift; cmd_restart "$@" ;;
+    remove)  shift; cmd_remove  "$@" ;;
+    status)  shift; cmd_status  "$@" ;;
+    list)    shift; cmd_list    "$@" ;;
+    logs)    shift; cmd_logs    "$@" ;;
     -h|--help|help) usage ;;
     *) usage; exit 2 ;;
 esac

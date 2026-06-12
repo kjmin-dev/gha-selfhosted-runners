@@ -21,8 +21,9 @@ A **target** is what a runner is bound to:
 | Command | Args | Effect |
 |---|---|---|
 | `add` | `<target> [--labels <csv>] [--name <name>] [--group <group>] [--version <ver>]` | Auto-download tarball → extract → `config.sh` → install service → start. Flags override `runner.env` for this `add` (see [Per-runner overrides](#per-runner-overrides)). |
-| `start` | `<target>` | Load service (install service unit if missing) |
-| `stop` | `<target>` | Unload service. Service unit and GitHub registration kept. |
+| `start` | `<target> \| --all` | Load service (install service unit if missing). `--all` starts every registered runner. |
+| `stop` | `<target> \| --all` | Unload service. Service unit and GitHub registration kept. `--all` stops every registered runner. |
+| `restart` | `<target> \| --all` | Stop then start — handy after editing a runner's `.path`/`.env` (see [Customizing the job environment](#customizing-the-job-environment-path-and-env-vars)). |
 | `remove` | `<target>` | Stop → uninstall service unit → unregister from GitHub → delete runner directory |
 | `status` | `<target>` | Detail for one runner — local service state plus GitHub's view |
 | `logs` | `<target> [-f]` | Tail the runner's listener log; `-f` follows |
@@ -47,7 +48,8 @@ The `github:` line in `status` reports GitHub's view of the runner:
 
 GitHub's status field can lag ~1 minute behind reality.
 
-All commands are idempotent.
+Re-running `start`, `stop`, or `restart` is safe (idempotent); `add` refuses a
+target that already exists, and `remove` refuses one that doesn't.
 
 ## Configuration
 
@@ -129,19 +131,18 @@ No confirmation prompt. The runner is gone.
 
 ### Batch operations
 
-Start everything in this checkout:
+`start`, `stop`, and `restart` accept `--all` to act on every runner in this
+checkout at once (enumerated from `runners/*/`):
+
 ```sh
-for f in runners/*/.repo-label; do
-    ./runner.sh start "$(cat "$f")"
-done
+./runner.sh start   --all   # load every runner's service
+./runner.sh stop    --all   # unload every runner's service
+./runner.sh restart --all   # stop then start each one
 ```
 
-Stop everything:
-```sh
-for f in runners/*/.repo-label; do
-    ./runner.sh stop "$(cat "$f")"
-done
-```
+`--all` and a target are mutually exclusive. One broken runner doesn't abort the
+batch: each is attempted, a summary is printed, and the exit code is non-zero if
+any failed.
 
 ### Move a runner between machines
 
@@ -149,6 +150,42 @@ The runner directory contains machine-specific credentials and can't be relocate
 
 1. Old machine: `./runner.sh remove <target>`
 2. New machine: `git clone …; ./runner.sh add <target>`
+
+### Where to clone, moving the checkout, and updating
+
+This checkout is the runtime home for every runner it manages, not a throwaway
+working copy. The installed service units reference **absolute paths into this
+directory** (the launchd plist / systemd unit point at `runners/<dir>/runsvc.sh`
+here), and `runners/` holds each runner's credentials and `_work/` job
+directory. Treat the checkout's location as permanent for as long as runners
+exist.
+
+- **Clone somewhere stable, local, and not file-synced.** A fixed path under your
+  home or a project directory is ideal. Avoid `~/Downloads` (people clear it),
+  and avoid iCloud-synced locations like `~/Documents` or `~/Desktop` on
+  macOS — sync churning the live `runners/` files corrupts running runners.
+- **Don't move, rename, or delete the checkout while runners exist.** The service
+  units keep pointing at the old absolute path and the runner breaks. To
+  relocate: `./runner.sh remove <target>` for each runner first, then move the
+  checkout and `add` them again (or remove + re-add after moving).
+- **Never run `git clean -xdf` in this checkout.** `runners/` is gitignored and
+  `pkg/` holds only untracked downloads, so `clean -xdf` *deletes both* — wiping
+  every runner's credentials
+  and work directory — while the launchd/systemd services and the GitHub-side
+  registrations live on, now orphaned. If it has already happened: unload the
+  service manually (macOS: `launchctl unload -w
+  ~/Library/LaunchAgents/<service-name>.plist`; Linux: `sudo systemctl disable
+  --now <service-name>.service`), delete the leftover unit file, then remove the
+  stale runner from GitHub under **Settings → Actions → Runners**.
+
+**Updating the tool itself is safe.** `runner.sh`, `README.md`, and `USAGE.md`
+are versioned; `runners/`, `pkg/`, and `runner.env` are gitignored and untouched
+by Git. So a plain `git pull` upgrades the CLI without disturbing any running
+runner, its credentials, or your local config:
+
+```sh
+git pull   # updates runner.sh & docs; runners/, pkg/, runner.env untouched
+```
 
 ### Upgrade runner version
 
@@ -226,8 +263,7 @@ because its directory isn't in the snapshotted `.path`.
    a `KEY=VALUE` line to `runners/<dir>/.env`.
 2. Restart so the service re-reads the files:
    ```sh
-   ./runner.sh stop  <target>
-   ./runner.sh start <target>
+   ./runner.sh restart <target>
    ```
 
 The directory name is `<owner>[-<repo>]` (slash → dash); see `./runner.sh

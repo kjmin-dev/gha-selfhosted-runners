@@ -31,7 +31,11 @@ gh auth refresh -s repo,admin:org  # also needed for org-level
 ```sh
 git clone https://github.com/kjmin-dev/gha-selfhosted-runners.git
 cd gha-selfhosted-runners
+```
 
+Clone into a **stable, permanent, non-synced** location — this checkout becomes the runtime home for every runner (see [Where to clone, moving the checkout, and updating](./USAGE.md#where-to-clone-moving-the-checkout-and-updating)).
+
+```sh
 # (optional) customize version, labels, etc.
 cp runner.env.example runner.env
 $EDITOR runner.env
@@ -60,14 +64,15 @@ jobs:
 | Command | Effect |
 |---|---|
 | `./runner.sh add    <target>` `[--labels <csv>] [--name <name>] [--group <group>] [--version <ver>]` | Download tarball if needed, configure, install service, start. Flags override `runner.env` for this `add` only. |
-| `./runner.sh start  <target>` | Load service unit (install if missing) |
-| `./runner.sh stop   <target>` | Unload service unit (registration kept) |
-| `./runner.sh remove <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
+| `./runner.sh start   <target>` \| `--all` | Load service unit (install if missing). `--all` = every runner. |
+| `./runner.sh stop    <target>` \| `--all` | Unload service unit (registration kept). `--all` = every runner. |
+| `./runner.sh restart <target>` \| `--all` | Stop then start (e.g. after editing a runner's `.path`/`.env`) |
+| `./runner.sh remove  <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
 | `./runner.sh status <target>` | Show one runner's local service state and GitHub-side state |
 | `./runner.sh logs   <target>` | Tail the runner's listener log (`-f` to follow) |
 | `./runner.sh list` | All runners managed by this checkout (local view) |
 
-`<target>` is either `owner` (organization) or `owner/repo` (repository). All commands are idempotent.
+`<target>` is either `owner` (organization) or `owner/repo` (repository). Re-running `start`, `stop`, or `restart` is safe (idempotent); `add` refuses a target that already exists, and `remove` refuses one that doesn't.
 
 See [USAGE.md](./USAGE.md) for scenarios, configuration details, troubleshooting, and internals.
 
