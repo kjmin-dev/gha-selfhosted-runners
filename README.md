@@ -59,7 +59,7 @@ jobs:
 
 | Command | Effect |
 |---|---|
-| `./runner.sh add    <target>` | Download tarball if needed, configure, install service, start |
+| `./runner.sh add    <target>` `[--labels <csv>] [--name <name>] [--group <group>] [--version <ver>]` | Download tarball if needed, configure, install service, start. Flags override `runner.env` for this `add` only. |
 | `./runner.sh start  <target>` | Load service unit (install if missing) |
 | `./runner.sh stop   <target>` | Unload service unit (registration kept) |
 | `./runner.sh remove <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
@@ -74,6 +74,8 @@ See [USAGE.md](./USAGE.md) for scenarios, configuration details, troubleshooting
 ## Configuration
 
 Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION` (default `latest`), `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
+
+To configure runners differently without editing `runner.env` between adds, pass per-runner overrides as flags to `add` (`--labels`, `--name`, `--group`, `--version`); precedence is flag > `runner.env` > default.
 
 `runner.env` is gitignored — your local config never leaks.
 

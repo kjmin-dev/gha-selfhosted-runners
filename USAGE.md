@@ -20,7 +20,7 @@ A **target** is what a runner is bound to:
 
 | Command | Args | Effect |
 |---|---|---|
-| `add` | `<target>` | Auto-download tarball → extract → `config.sh` → install service → start |
+| `add` | `<target> [--labels <csv>] [--name <name>] [--group <group>] [--version <ver>]` | Auto-download tarball → extract → `config.sh` → install service → start. Flags override `runner.env` for this `add` (see [Per-runner overrides](#per-runner-overrides)). |
 | `start` | `<target>` | Load service (install service unit if missing) |
 | `stop` | `<target>` | Unload service. Service unit and GitHub registration kept. |
 | `remove` | `<target>` | Stop → uninstall service unit → unregister from GitHub → delete runner directory |
@@ -65,6 +65,30 @@ $EDITOR runner.env
 | `RUNNER_GROUP` | (empty) | Org-level only. Sets the runner group during registration. |
 
 Changes to `runner.env` apply to subsequent `add` calls. Existing runners are not retroactively reconfigured.
+
+### Per-runner overrides
+
+To configure two runners differently you don't have to edit `runner.env`
+between `add`s — pass overrides as flags on the `add` command. Each flag
+overrides the matching `runner.env` value (or default) for that one invocation:
+
+| Flag | Overrides | Notes |
+|---|---|---|
+| `--labels <csv>` | `RUNNER_LABELS` | Comma-separated, no spaces |
+| `--name <name>` | `RUNNER_NAME` | No spaces |
+| `--group <group>` | `RUNNER_GROUP` | Org targets only; errors on a repo target |
+| `--version <ver>` | `RUNNER_VERSION` | `latest` or a pin like `2.334.0` |
+
+Precedence is **flag > `runner.env` > default**. Only the space-separated
+`--flag value` form is accepted (not `--flag=value`).
+
+```sh
+./runner.sh add octocat/hello-world --labels gpu --name mac-gpu-1
+```
+
+Flags are **not** persisted. They apply only to the `add` that runs them — a
+later `remove` + `add` re-registration uses whatever flags (or `runner.env`
+values) you pass at that time.
 
 ## Scenarios
 
@@ -133,10 +157,15 @@ With the default `RUNNER_VERSION=latest`, fresh `add`s already use the newest re
 $EDITOR runner.env   # bump RUNNER_VERSION, or comment it out to track latest
 ```
 
+For a one-off without editing `runner.env`, pass `--version` on the `add`:
+```sh
+./runner.sh add <target> --version 2.334.0   # or --version latest
+```
+
 To force-upgrade an existing runner (rather than waiting for self-update):
 ```sh
 ./runner.sh remove <target>
-./runner.sh add <target>
+./runner.sh add <target>                      # add --version <ver> to pin
 ```
 
 ## Running a reliable CI machine (macOS)
@@ -305,7 +334,7 @@ Currently `runner.sh` follows the GitHub-provided `svc.sh`, which installs a **s
 
 ### Multiple machines, same hostname
 
-By default each runner uses `hostname -s` as its display name. If two machines share that hostname (e.g. both `mbp`), set `RUNNER_NAME` in `runner.env` differently on each machine.
+By default each runner uses `hostname -s` as its display name. If two machines share that hostname (e.g. both `mbp`), set `RUNNER_NAME` in `runner.env` differently on each machine — or pass `--name` on the `add` for a quick one-off (`./runner.sh add <target> --name mbp-2`).
 
 ### Service unit exists but won't load
 

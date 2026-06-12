@@ -25,11 +25,53 @@ die()  { echo "[!] $*" >&2; exit 1; }
 info() { echo "[i] $*"; }
 ok()   { echo "[OK] $*"; }
 
+# Reject an unrecognized option with a consistent message. If it looks like a
+# known flag in the unsupported `--flag=value` form (we only accept the
+# two-token `--flag value` form), point at the correct spelling instead.
+die_unknown_option() {
+    local opt="$1"; shift
+    local known
+    for known in "$@"; do
+        case "$opt" in
+            "${known}="*) die "unknown option: '${opt}' (use ${known} <value>)" ;;
+        esac
+    done
+    die "unknown option: '${opt}' (run './runner.sh help')"
+}
+
+# Strict single-target parser shared by start/stop/remove/status: exactly one
+# positional target, no options. Missing target -> usage/exit 2 (misuse);
+# extra positional or any option -> die. Sets the global TARGET to the
+# validated value (avoids command substitution so usage stays on stdout and
+# exit codes propagate cleanly under set -e).
+parse_single_target() {
+    TARGET=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -*) die_unknown_option "$1" ;;
+            *)
+                if [ -z "$TARGET" ]; then
+                    TARGET="$1"
+                else
+                    die "unexpected argument: '$1'"
+                fi
+                ;;
+        esac
+        shift
+    done
+    [ -n "$TARGET" ] || { usage; exit 2; }
+    validate_target "$TARGET"
+}
+
 usage() {
     cat <<'EOF'
 Usage: ./runner.sh <command> [args]
 
   add    <owner[/repo]>   Configure + install service + start
+           [--labels <csv>]    Extra labels (comma-separated, no spaces)
+           [--name <name>]     Runner display name (no spaces)
+           [--group <group>]   Runner group (org targets only)
+           [--version <ver>]   Runner version ('latest' or e.g. 2.334.0)
   start  <owner[/repo]>   Load service (installs if missing)
   stop   <owner[/repo]>   Unload service (keeps plist & GitHub registration)
   remove <owner[/repo]>   Stop + uninstall service + unregister + delete dir
@@ -40,9 +82,12 @@ Usage: ./runner.sh <command> [args]
 Pass `owner` alone for an organization-level runner (e.g. `my-org`).
 Pass `owner/repo` for a repository-level runner (e.g. `octocat/hello-world`).
 
+Add flags override runner.env for that invocation (flag > runner.env > default).
+
 Examples:
   ./runner.sh add    octocat/hello-world
-  ./runner.sh add    my-org
+  ./runner.sh add    octocat/hello-world --labels gpu,m1 --name mac-gpu-1
+  ./runner.sh add    my-org --group Default
   ./runner.sh stop   octocat/hello-world
   ./runner.sh start  octocat/hello-world
   ./runner.sh list
@@ -284,10 +329,60 @@ svc_stop_only() {
 
 # ---- Commands ----
 cmd_add() {
-    local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
+    # Parse: first non-flag positional = target; per-invocation overrides via
+    # two-token flags. Flags win over runner.env, which wins over defaults.
+    local target=""
+    local opt_labels="" opt_name="" opt_group="" opt_version=""
+    local set_labels=0 set_name=0 set_group=0 set_version=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --labels)  [ $# -ge 2 ] || die "missing value for --labels";  opt_labels="$2";  set_labels=1;  shift 2; continue ;;
+            --name)    [ $# -ge 2 ] || die "missing value for --name";    opt_name="$2";    set_name=1;    shift 2; continue ;;
+            --group)   [ $# -ge 2 ] || die "missing value for --group";   opt_group="$2";   set_group=1;   shift 2; continue ;;
+            --version) [ $# -ge 2 ] || die "missing value for --version"; opt_version="$2"; set_version=1; shift 2; continue ;;
+            -*) die_unknown_option "$1" --labels --name --group --version ;;
+            *)
+                if [ -z "$target" ]; then
+                    target="$1"
+                else
+                    die "unexpected argument: '$1'"
+                fi
+                ;;
+        esac
+        shift
+    done
+    [ -n "$target" ] || { usage; exit 2; }
+
     command -v gh >/dev/null 2>&1 \
         || die "gh CLI not found — install it from https://cli.github.com and run 'gh auth login'"
     validate_target "$target"
+
+    # Merge precedence: flag > runner.env > default. Each flag overrides only
+    # for this invocation.
+    [ "$set_labels" -eq 1 ]  && RUNNER_LABELS="$opt_labels"
+    [ "$set_name" -eq 1 ]    && RUNNER_NAME="$opt_name"
+    [ "$set_group" -eq 1 ]   && RUNNER_GROUP="$opt_group"
+    [ "$set_version" -eq 1 ] && RUNNER_VERSION="$opt_version"
+
+    # Validate merged values once, so the same rules cover flags and runner.env.
+    if [ -n "$RUNNER_LABELS" ]; then
+        case "$RUNNER_LABELS" in
+            *[[:space:]]*) die "invalid labels: '$RUNNER_LABELS' (comma-separated, no spaces)" ;;
+        esac
+    fi
+    if [ -n "$RUNNER_NAME" ]; then
+        case "$RUNNER_NAME" in
+            *[[:space:]]*) die "invalid runner name: '$RUNNER_NAME' (no spaces)" ;;
+        esac
+    fi
+
+    local kind; kind=$(target_kind "$target")
+    # A runner group is org-level only. A flag deserves loud feedback (a stray
+    # --group on a repo target is almost certainly a mistake); runner.env keeps
+    # its historical silent-ignore for back-compat.
+    if [ "$set_group" -eq 1 ] && [ "$kind" != "org" ]; then
+        die "--group is only valid for org targets (got repo target '$target')"
+    fi
 
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] && die "already exists: $dir (run './runner.sh remove $target' first)"
@@ -308,6 +403,10 @@ cmd_add() {
 
     local name="${RUNNER_NAME:-$(hostname -s)}"
     info "registering runner '${name}' to ${target}"
+    [ -n "$RUNNER_LABELS" ] && info "  labels: ${RUNNER_LABELS}"
+    if [ "$kind" = "org" ] && [ -n "$RUNNER_GROUP" ]; then
+        info "  group:  ${RUNNER_GROUP}"
+    fi
 
     local -a config_args
     config_args=(--unattended --replace
@@ -319,7 +418,7 @@ cmd_add() {
     if [ -n "$RUNNER_LABELS" ]; then
         config_args+=(--labels "$RUNNER_LABELS")
     fi
-    if [ "$(target_kind "$target")" = "org" ] && [ -n "$RUNNER_GROUP" ]; then
+    if [ "$kind" = "org" ] && [ -n "$RUNNER_GROUP" ]; then
         config_args+=(--runnergroup "$RUNNER_GROUP")
     fi
 
@@ -334,8 +433,7 @@ cmd_add() {
 }
 
 cmd_start() {
-    local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
-    validate_target "$target"
+    parse_single_target "$@"; local target="$TARGET"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir (use 'add' first)"
 
@@ -356,8 +454,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-    local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
-    validate_target "$target"
+    parse_single_target "$@"; local target="$TARGET"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir"
 
@@ -373,8 +470,7 @@ cmd_stop() {
 }
 
 cmd_remove() {
-    local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
-    validate_target "$target"
+    parse_single_target "$@"; local target="$TARGET"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir"
 
@@ -407,8 +503,7 @@ cmd_remove() {
 }
 
 cmd_status() {
-    local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
-    validate_target "$target"
+    parse_single_target "$@"; local target="$TARGET"
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] || die "not found: $dir"
 
@@ -443,6 +538,7 @@ cmd_status() {
 }
 
 cmd_list() {
+    [ $# -eq 0 ] || die "unexpected argument: '$1'"
     if [ ! -d "$RUNNERS_DIR" ] || [ -z "$(ls -A "$RUNNERS_DIR" 2>/dev/null)" ]; then
         info "no runners registered"
         return
@@ -477,12 +573,12 @@ cmd_logs() {
     while [ $# -gt 0 ]; do
         case "$1" in
             -f|--follow) follow=1 ;;
-            -*) die "unknown flag: $1 (only -f/--follow is accepted)" ;;
+            -*) die "unknown option: '$1' (only -f/--follow is accepted)" ;;
             *)
                 if [ -z "$target" ]; then
                     target="$1"
                 else
-                    die "unexpected argument: $1"
+                    die "unexpected argument: '$1'"
                 fi
                 ;;
         esac
@@ -527,13 +623,13 @@ cmd_logs() {
 }
 
 case "${1:-help}" in
-    add)    shift; cmd_add    "${1:-}" ;;
-    start)  shift; cmd_start  "${1:-}" ;;
-    stop)   shift; cmd_stop   "${1:-}" ;;
-    remove) shift; cmd_remove "${1:-}" ;;
-    status) shift; cmd_status "${1:-}" ;;
-    list)   cmd_list ;;
-    logs)   shift; cmd_logs "$@" ;;
+    add)    shift; cmd_add    "$@" ;;
+    start)  shift; cmd_start  "$@" ;;
+    stop)   shift; cmd_stop   "$@" ;;
+    remove) shift; cmd_remove "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    list)   shift; cmd_list   "$@" ;;
+    logs)   shift; cmd_logs   "$@" ;;
     -h|--help|help) usage ;;
     *) usage; exit 2 ;;
 esac
