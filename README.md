@@ -31,7 +31,11 @@ gh auth refresh -s repo,admin:org  # also needed for org-level
 ```sh
 git clone https://github.com/kjmin-dev/gha-selfhosted-runners.git
 cd gha-selfhosted-runners
+```
 
+Clone into a **stable, permanent, non-synced** location — this checkout becomes the runtime home for every runner (see [Where to clone, moving the checkout, and updating](./USAGE.md#where-to-clone-moving-the-checkout-and-updating)).
+
+```sh
 # (optional) customize version, labels, etc.
 cp runner.env.example runner.env
 $EDITOR runner.env
@@ -46,7 +50,7 @@ $EDITOR runner.env
 ./runner.sh list
 ```
 
-On first use, `add` downloads the runner tarball matching your OS/arch into `pkg/` and caches it for later.
+On first use, `add` downloads the runner tarball matching your OS/arch into `pkg/` and caches it for later — the newest runner release by default (pin with `RUNNER_VERSION` in `runner.env`).
 
 Use the runner in a workflow:
 ```yaml
@@ -59,20 +63,24 @@ jobs:
 
 | Command | Effect |
 |---|---|
-| `./runner.sh add    <target>` | Download tarball if needed, configure, install service, start |
-| `./runner.sh start  <target>` | Load service unit (install if missing) |
-| `./runner.sh stop   <target>` | Unload service unit (registration kept) |
-| `./runner.sh remove <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
-| `./runner.sh status <target>` | Show one runner's state |
-| `./runner.sh list` | All runners managed by this checkout |
+| `./runner.sh add    <target>` `[--labels <csv>] [--name <name>] [--group <group>] [--version <ver>]` | Download tarball if needed, configure, install service, start. Flags override `runner.env` for this `add` only. |
+| `./runner.sh start   <target>` \| `--all` | Load service unit (install if missing). `--all` = every runner. |
+| `./runner.sh stop    <target>` \| `--all` | Unload service unit (registration kept). `--all` = every runner. |
+| `./runner.sh restart <target>` \| `--all` | Stop then start (e.g. after editing a runner's `.path`/`.env`) |
+| `./runner.sh remove  <target>` | Stop, uninstall unit, unregister from GitHub, delete directory |
+| `./runner.sh status <target>` | Show one runner's local service state and GitHub-side state |
+| `./runner.sh logs   <target>` | Tail the runner's listener log (`-f` to follow) |
+| `./runner.sh list` | All runners managed by this checkout (local view) |
 
-`<target>` is either `owner` (organization) or `owner/repo` (repository). All commands are idempotent.
+`<target>` is either `owner` (organization) or `owner/repo` (repository). Re-running `start`, `stop`, or `restart` is safe (idempotent); `add` refuses a target that already exists, and `remove` refuses one that doesn't.
 
 See [USAGE.md](./USAGE.md) for scenarios, configuration details, troubleshooting, and internals.
 
 ## Configuration
 
-Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION`, `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
+Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION` (default `latest`), `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
+
+To configure runners differently without editing `runner.env` between adds, pass per-runner overrides as flags to `add` (`--labels`, `--name`, `--group`, `--version`); precedence is flag > `runner.env` > default.
 
 `runner.env` is gitignored — your local config never leaks.
 
@@ -87,6 +95,8 @@ Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VER
 Unverified combinations are expected to work — reports welcome via [issues](https://github.com/kjmin-dev/gha-selfhosted-runners/issues).
 
 On Linux, `add`/`start`/`stop`/`remove` will prompt for sudo when manipulating the systemd unit. The runner itself runs as the invoking user.
+
+On macOS, runners are per-user LaunchAgents: they start at **login** (not at boot) and a sleeping Mac picks up no jobs — keep the machine awake and logged in. See [Running a reliable CI machine (macOS)](./USAGE.md#running-a-reliable-ci-machine-macos). Jobs use the `PATH`/env snapshotted at `add` time, not your current shell — see [Customizing the job environment](./USAGE.md#customizing-the-job-environment-path-and-env-vars).
 
 Windows is not supported (it needs a separate PowerShell implementation — PRs welcome).
 
