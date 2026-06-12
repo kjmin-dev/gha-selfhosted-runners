@@ -89,6 +89,8 @@ Unverified combinations are expected to work — reports welcome via [issues](ht
 
 On Linux, `add`/`start`/`stop`/`remove` will prompt for sudo when manipulating the systemd unit. The runner itself runs as the invoking user.
 
+On macOS, runners are per-user LaunchAgents: they start at **login** (not at boot) and a sleeping Mac picks up no jobs — keep the machine awake and logged in. See [Running a reliable CI machine (macOS)](./USAGE.md#running-a-reliable-ci-machine-macos). Jobs use the `PATH`/env snapshotted at `add` time, not your current shell — see [Customizing the job environment](./USAGE.md#customizing-the-job-environment-path-and-env-vars).
+
 Windows is not supported (it needs a separate PowerShell implementation — PRs welcome).
 
 ## Security notes

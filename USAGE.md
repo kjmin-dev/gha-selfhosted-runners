@@ -84,7 +84,10 @@ On first use this downloads the runner tarball matching your OS/arch into `pkg/`
 ./runner.sh start octocat/hello-world   # back online
 ```
 
-GitHub registration is kept across `stop`/`start`. Survives reboots according to the service manager's policy (launchd `-w` flag persists disable state across reboots; systemd respects the enable/disable from `svc.sh`).
+GitHub registration is kept across `stop`/`start`. Behavior across a reboot differs by OS:
+
+- **macOS:** `stop` runs `launchctl unload -w`, and the `-w` flag persists the disabled state, so a stopped runner stays stopped after a reboot. A *started* runner comes back at the next **login** (not at boot) — it's a LaunchAgent (see [Running a reliable CI machine (macOS)](#running-a-reliable-ci-machine-macos)).
+- **Linux:** `stop` runs only `systemctl stop`; it does **not** disable the unit. Because `svc.sh install` ran `systemctl enable`, the unit stays enabled, so a "stopped" runner **will start again at the next boot**. To keep it down across reboots, disable the unit yourself: `sudo systemctl disable <service-name>.service` (re-enable with `systemctl enable`, or just `./runner.sh start`). The service name is shown by `./runner.sh status <target>`.
 
 ### Fully remove a runner
 
@@ -136,6 +139,71 @@ To force-upgrade an existing runner (rather than waiting for self-update):
 ./runner.sh add <target>
 ```
 
+## Running a reliable CI machine (macOS)
+
+On macOS each runner is installed as a per-user **LaunchAgent**
+(`~/Library/LaunchAgents/<service-name>.plist`), not a system daemon. That has
+consequences people hit when they repurpose a Mac mini as always-on CI:
+
+- **Starts at login, not at boot.** The agent is loaded into your GUI login
+  session. After a reboot the runner stays offline until you (or autologin) log
+  in. `RunAtLoad` is set, so it starts as soon as the session loads — but the
+  session has to exist first.
+- **Stops on logout.** Logging out tears down the session and unloads the
+  agent. Locking the screen does **not** — a locked-but-logged-in Mac keeps
+  running jobs.
+- **A sleeping Mac picks up nothing.** The listener can't poll GitHub while the
+  machine is asleep, so queued jobs wait.
+
+The plist has `RunAtLoad` but **no `KeepAlive`**, so launchd does not relaunch
+the listener if it exits — within a session the runner host process
+(`runsvc.sh` → `RunnerService.js`) is what keeps the listener up and restarts
+per-job workers. A clean relaunch of the agent itself happens at the next load,
+i.e. next login.
+
+Checklist for an always-on runner box:
+
+| Goal | How |
+|---|---|
+| Start without a human at the keyboard | Enable automatic login: System Settings → Users & Groups → Automatically log in as. |
+| Never sleep | System Settings → Lock Screen / Energy, or `sudo pmset -a sleep 0; sudo pmset -a disksleep 0`. Display sleep is fine — only system/disk sleep stops jobs. |
+| Stay logged in | Don't log out. Screen lock is fine (locking ≠ logout). |
+| Laptops | Closing the lid sleeps by default. Keep it open, or configure clamshell/`pmset` to stay awake on AC. |
+
+`caffeinate` is a quick ad-hoc alternative to keep a Mac awake for a session
+(e.g. `caffeinate -dimsu` in a terminal) without changing system settings.
+
+After a reboot, confirm the runner actually came back:
+```sh
+./runner.sh status <target>   # check the github: line reads online
+```
+
+## Customizing the job environment (PATH and env vars)
+
+Jobs do **not** inherit your interactive shell's environment. At `add` time,
+GitHub's `config.sh` snapshots the invoking shell's `PATH` into
+`runners/<dir>/.path` (a single line) and a fixed set of variables (`LANG`,
+`JAVA_HOME`, `ANDROID_HOME`, `NVM_BIN`, … — see `bin/env.sh` for the list) into
+`runners/<dir>/.env` (`KEY=VALUE` lines). The service then re-exports that saved
+`PATH` on start, so every job sees the environment as it was when you ran `add`.
+
+**Symptom:** a tool you installed *after* `add` (e.g. a fresh `brew install`)
+works in your terminal but fails with `command not found` inside Actions jobs —
+because its directory isn't in the snapshotted `.path`.
+
+**Fix** — edit the snapshot, then restart the runner:
+
+1. Add the tool's directory to the single line in `runners/<dir>/.path`, or add
+   a `KEY=VALUE` line to `runners/<dir>/.env`.
+2. Restart so the service re-reads the files:
+   ```sh
+   ./runner.sh stop  <target>
+   ./runner.sh start <target>
+   ```
+
+The directory name is `<owner>[-<repo>]` (slash → dash); see `./runner.sh
+status <target>` for the exact `dir:` path.
+
 ## Workflow YAML
 
 Use the default labels:
@@ -186,6 +254,14 @@ Service-level logs:
 The service name is `actions.runner.<owner>[-<repo>].<runner-name>` and visible from `./runner.sh status <target>`.
 
 ## Troubleshooting
+
+### Runner offline after reboot (macOS)
+
+The LaunchAgent starts at **login**, not at boot, and a sleeping Mac polls
+nothing. If a freshly rebooted Mac shows the runner offline, you're likely not
+logged in (no autologin) or the machine slept. See [Running a reliable CI
+machine (macOS)](#running-a-reliable-ci-machine-macos) for the autologin /
+no-sleep checklist.
 
 ### `add` fails with "already exists"
 
