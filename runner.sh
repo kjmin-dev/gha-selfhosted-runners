@@ -8,7 +8,7 @@ RUNNERS_DIR="${ROOT}/runners"
 ENV_FILE="${ROOT}/runner.env"
 
 # Defaults (overridable via runner.env)
-DEFAULT_RUNNER_VERSION="2.334.0"
+DEFAULT_RUNNER_VERSION="latest"
 
 # Source user config if present
 if [ -f "$ENV_FILE" ]; then
@@ -68,8 +68,59 @@ detect_arch() {
 
 platform() { echo "$(detect_os)-$(detect_arch)"; }
 
+resolve_runner_version() {
+    if [ "$RUNNER_VERSION" = "latest" ]; then
+        local tag
+        tag=$(gh api repos/actions/runner/releases/latest --jq .tag_name) \
+            || die "failed to resolve latest runner version (check network, or pin RUNNER_VERSION=2.334.0 in runner.env)"
+        RUNNER_VERSION="${tag#v}"
+        [[ "$RUNNER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || die "unexpected latest release tag: '${tag}' (pin RUNNER_VERSION in runner.env)"
+        info "runner version: ${RUNNER_VERSION} (latest)"
+    else
+        [[ "$RUNNER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || die "invalid RUNNER_VERSION: '${RUNNER_VERSION}' (expected 'latest' or a version like 2.334.0)"
+        info "runner version: ${RUNNER_VERSION}"
+    fi
+}
+
 tarball_path() {
     echo "${PKG_DIR}/actions-runner-$(platform)-${RUNNER_VERSION}.tar.gz"
+}
+
+release_sha() {
+    # Release notes embed per-asset checksums as:
+    #   <!-- BEGIN SHA osx-arm64 -->[64 hex chars]<!-- END SHA osx-arm64 -->
+    local plat; plat=$(platform)
+    gh api "repos/actions/runner/releases/tags/v${RUNNER_VERSION}" --jq .body 2>/dev/null \
+        | sed -n "s/.*<!-- BEGIN SHA ${plat} -->\([0-9a-fA-F]\{64\}\)<!-- END SHA ${plat} -->.*/\1/p" \
+        | head -1
+}
+
+verify_tarball() {
+    local file="$1"
+    local expected; expected=$(release_sha || true)
+    if [ -z "$expected" ]; then
+        info "no published checksum found for v${RUNNER_VERSION} — skipping SHA-256 verification"
+        return 0
+    fi
+    # published hash casing is not guaranteed; shasum prints lowercase
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    local -a sha_cmd
+    if command -v shasum >/dev/null 2>&1; then
+        sha_cmd=(shasum -a 256)
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha_cmd=(sha256sum)
+    else
+        info "no shasum/sha256sum available — skipping SHA-256 verification"
+        return 0
+    fi
+    local actual; actual=$("${sha_cmd[@]}" "$file" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        rm -f "$file"
+        die "SHA-256 mismatch for $(basename "$file") (expected ${expected}, got ${actual}) — retry the download"
+    fi
+    info "SHA-256 checksum verified"
 }
 
 ensure_tarball() {
@@ -78,10 +129,22 @@ ensure_tarball() {
         return 0
     fi
     mkdir -p "$PKG_DIR"
-    local url="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-$(platform)-${RUNNER_VERSION}.tar.gz"
+    local url
+    url="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-$(platform)-${RUNNER_VERSION}.tar.gz"
+    local tmp="${tb}.tmp.$$"
     info "downloading $(basename "$tb")"
     info "  from ${url}"
-    curl -fsSL -o "$tb" "$url" || { rm -f "$tb"; die "failed to download runner tarball (check version v${RUNNER_VERSION} and network)"; }
+    local -a curl_opts
+    curl_opts=(-fL)
+    if [ -t 2 ]; then
+        curl_opts+=(--progress-bar)
+    else
+        curl_opts+=(-sS)
+    fi
+    curl "${curl_opts[@]}" -o "$tmp" "$url" \
+        || { rm -f "$tmp"; die "failed to download runner tarball (check version v${RUNNER_VERSION} and network)"; }
+    verify_tarball "$tmp"
+    mv "$tmp" "$tb"
 }
 
 # ---- Target (org vs repo) ----
@@ -176,10 +239,18 @@ svc_stop_only() {
 # ---- Commands ----
 cmd_add() {
     local target="${1:-}"; [ -n "$target" ] || { usage; exit 2; }
+    command -v gh >/dev/null 2>&1 \
+        || die "gh CLI not found — install it from https://cli.github.com and run 'gh auth login'"
     validate_target "$target"
 
     local dir; dir=$(target_dir "$target")
     [ -d "$dir" ] && die "already exists: $dir (run './runner.sh remove $target' first)"
+
+    resolve_runner_version
+
+    info "fetching registration token from GitHub"
+    local token
+    token=$(reg_token "$target") || die "failed to get registration token (check 'gh auth status' and required scopes)"
 
     ensure_tarball
     local tb; tb=$(tarball_path)
@@ -188,10 +259,6 @@ cmd_add() {
     mkdir -p "$dir"
     info "extracting $(basename "$tb")"
     tar -xzf "$tb" -C "$dir"
-
-    info "fetching registration token from GitHub"
-    local token
-    token=$(reg_token "$target") || { rm -rf "$dir"; die "failed to get registration token (check 'gh auth status' and required scopes)"; }
 
     local name="${RUNNER_NAME:-$(hostname -s)}"
     info "registering runner '${name}' to ${target}"

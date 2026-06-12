@@ -46,7 +46,7 @@ $EDITOR runner.env
 ./runner.sh list
 ```
 
-On first use, `add` downloads the runner tarball matching your OS/arch into `pkg/` and caches it for later.
+On first use, `add` downloads the runner tarball matching your OS/arch into `pkg/` and caches it for later — the newest runner release by default (pin with `RUNNER_VERSION` in `runner.env`).
 
 Use the runner in a workflow:
 ```yaml
@@ -72,7 +72,7 @@ See [USAGE.md](./USAGE.md) for scenarios, configuration details, troubleshooting
 
 ## Configuration
 
-Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION`, `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
+Copy `runner.env.example` to `runner.env` and tweak. Main variables: `RUNNER_VERSION` (default `latest`), `RUNNER_NAME`, `RUNNER_LABELS`, `RUNNER_GROUP`. See [USAGE.md → Configuration](./USAGE.md#configuration) for full descriptions.
 
 `runner.env` is gitignored — your local config never leaks.
 

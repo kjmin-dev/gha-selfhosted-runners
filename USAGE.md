@@ -46,7 +46,7 @@ $EDITOR runner.env
 
 | Variable | Default | Notes |
 |---|---|---|
-| `RUNNER_VERSION` | `2.334.0` | Used for fresh `add`s. Existing runners self-update independently. |
+| `RUNNER_VERSION` | `latest` | Used for fresh `add`s — `latest` resolves to the newest [actions/runner release](https://github.com/actions/runner/releases) at `add` time. Pin (e.g. `RUNNER_VERSION=2.334.0`) for reproducible adds. Existing runners self-update independently. |
 | `RUNNER_NAME` | `hostname -s` | Name shown on GitHub. Must be unique within a target. |
 | `RUNNER_LABELS` | (empty) | Extra labels, comma-separated, no spaces. Default labels (`self-hosted`, OS, arch) are always added by GitHub. |
 | `RUNNER_GROUP` | (empty) | Org-level only. Sets the runner group during registration. |
@@ -62,7 +62,7 @@ Changes to `runner.env` apply to subsequent `add` calls. Existing runners are no
 ./runner.sh add my-org
 ```
 
-On first use this downloads the runner tarball matching your OS/arch into `pkg/`. Cached for later `add`s.
+On first use this downloads the runner tarball matching your OS/arch into `pkg/`. Cached for later `add`s. The download is verified against the SHA-256 checksum published in the release notes (skipped with a warning if no checksum can be determined).
 
 ### Pause / resume a runner
 
@@ -112,9 +112,9 @@ The runner directory contains machine-specific credentials and can't be relocate
 
 ### Upgrade runner version
 
-To upgrade the version used for newly-added runners:
+With the default `RUNNER_VERSION=latest`, fresh `add`s already use the newest release — nothing to do. If you pinned a version in `runner.env`, bump or drop the pin:
 ```sh
-$EDITOR runner.env   # bump RUNNER_VERSION
+$EDITOR runner.env   # bump RUNNER_VERSION, or comment it out to track latest
 ```
 
 To force-upgrade an existing runner (rather than waiting for self-update):
